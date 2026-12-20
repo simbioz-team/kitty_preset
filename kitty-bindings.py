@@ -1,4 +1,5 @@
 # Вызывается встроенным Python Kitty: kitty +runpy '...' CONFIG
+import json
 import sys
 from kitty.config import load_config
 from kitty.fast_data_types import GLFW_MOD_ALT, GLFW_MOD_CONTROL, GLFW_MOD_SHIFT, GLFW_MOD_SUPER
@@ -24,6 +25,13 @@ errors = []
 opts = load_config(sys.argv[1], accumulate_bad_lines=errors)
 if errors:
     raise ValueError(str(errors))
+if '--title-templates' in sys.argv[2:]:
+    from kitty.tab_bar import template_has_field
+
+    templates = (opts.tab_title_template, opts.active_tab_title_template)
+    print(json.dumps([(title, template_has_field(title, 'custom')) if title else (None, False)
+                      for title in templates]))
+    sys.exit(0)
 mapping = {}
 for definitions in opts.keyboard_modes[''].keymap.values():
     for d in definitions:

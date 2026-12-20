@@ -11,6 +11,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 MARKER = b'\n# Kitty/OpenCode workstation v3\ninclude workstation-v3/profile.conf\n'
+STATUS_START = b'# BEGIN KITTY PRESET OPENCODE STATUS'
+STATUS_END = b'# END KITTY PRESET OPENCODE STATUS'
+STATUS_PLUGIN = './kitty-status'
 
 
 def location(default, name):
@@ -73,24 +76,53 @@ def plan(args, xdg):
     if not isinstance(cli, dict) or not isinstance(cli.get('theme', {}), dict):
         raise ValueError('В cli.json ожидается объект theme.')
     cli.setdefault('theme', {}).update(name=args.theme, mode='light')
+    plugins = cli.setdefault('plugins', [])
+    if not isinstance(plugins, list):
+        raise ValueError('В cli.json ожидается массив plugins.')
+    if not any((item.get('package') if isinstance(item, dict) else item) == STATUS_PLUGIN for item in plugins):
+        plugins.append(STATUS_PLUGIN)
     theme = (ROOT / 'paper-workstation.json').read_bytes()
     if not isinstance(json.loads(theme).get('light'), dict):
         raise ValueError('Не найдена светлая палитра.')
     with tempfile.TemporaryDirectory(prefix='kitty-v3-check-') as tmp:
         staged = Path(tmp)
+        # Preserve relative includes while substituting the profile under test.
+        for path in kitty.iterdir():
+            if path.name not in {'kitty.conf', 'current-theme.conf', 'tab_bar.py', folder.name}:
+                (staged / path.name).symlink_to(path)
         write(staged / 'kitty.conf', updated_base)
         write(staged / 'current-theme.conf', colors)
-        write(staged / 'tab_bar.py', tab_bar)
         write(staged / 'workstation-v3/profile.conf', cfg)
-        bindings = subprocess.check_output(['kitty', '+runpy', 'import runpy,sys; p=sys.argv.pop(1); runpy.run_path(p, run_name="__main__")',
-                                             str(ROOT / 'kitty-bindings.py'), str(staged / 'kitty.conf')],
-                                            env={**os.environ, 'KITTY_CONFIG_DIRECTORY': tmp})
+        parser = ['kitty', '+runpy', 'import runpy,sys; p=sys.argv.pop(1); runpy.run_path(p, run_name="__main__")',
+                  str(ROOT / 'kitty-bindings.py'), str(staged / 'kitty.conf')]
+        env = {**os.environ, 'KITTY_CONFIG_DIRECTORY': tmp}
+        templates = json.loads(subprocess.check_output([*parser, '--title-templates'], env=env))
+        (_, custom), (active_title, active_custom) = templates
+        for option, (template, has_custom) in zip(('tab_title_template', 'active_tab_title_template'), templates):
+            if template and not has_custom:
+                cfg += f'\n{option} {{custom}}{template}\n'.encode()
+        write(staged / 'workstation-v3/profile.conf', cfg)
+        bindings = subprocess.check_output(parser, env=env)
+    before, marker, remainder = tab_bar.partition(STATUS_START)
+    after = b''
+    if marker:
+        _, end, after = remainder.partition(STATUS_END)
+        if not end:
+            raise ValueError('Не найден конец блока статусов OpenCode в tab_bar.py.')
+    fallback = active_custom if active_title else custom
+    status = (ROOT / 'kitty-status.py').read_bytes().rstrip()
+    tab_bar = ((before + after).rstrip(b'\n') + b'\n\n' + STATUS_START + b'\n'
+               + f'_status_original_custom = ({custom!r}, {fallback!r})\n'.encode()
+               + status + b'\n' + STATUS_END + b'\n')
+    compile(tab_bar, str(kitty / 'tab_bar.py'), 'exec')
     if b'Ctrl+F1\tlaunch' not in bindings:
         raise ValueError('В разобранном конфиге нет Ctrl+F1.')
     return {folder / 'commands.tsv': (ROOT / 'commands.tsv').read_bytes(),
             folder / 'catalog.py': (ROOT / 'catalog.py').read_bytes(),
-            folder / 'kitty-bindings.tsv': bindings,
-            folder / 'profile.conf': cfg,
+             folder / 'kitty-bindings.tsv': bindings,
+             kitty / 'tab_bar.py': tab_bar,
+             folder / 'profile.conf': cfg,
+             oc / 'kitty-status/tui.js': (ROOT / 'opencode-kitty-status/tui.js').read_bytes(),
             oc / 'themes/paper-workstation.json': theme,
             cli_path: dump(cli), base_path: updated_base}
 
