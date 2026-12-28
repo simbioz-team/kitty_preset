@@ -14,22 +14,22 @@ _status_timer = None
 _status_badges = {
     'attention': ('!', '_8a1f17', '_ff8777'),
     'running': ('▶', '_285443', '_a9b665'),
-    'idle': ('○', None, None),
+    'idle': ('●', '_9a4500', '_ffad5c'),
 }
 
 
 def _status_for_tab(tab):
-    states = set()
+    states = []
     for window in tab:
-        pid, _, state = window.user_vars.get('opencode_status', '').partition(':')
-        if state not in _status_badges or not (pid.isascii() and pid.isdecimal() and len(pid) <= 10):
+        pid, _, value = window.user_vars.get('opencode_status', '').partition(':')
+        if not (pid.isascii() and pid.isdecimal() and len(pid) <= 10):
             continue
         try:
-            if _status_path(f'/proc/{pid}/comm').read_text().strip() == 'opencode':
-                states.add(state)
+            if _status_path(f'/proc/{pid}/comm').read_text().strip() in ('opencode', 'opencode.exe'):
+                states.extend(state for state in value.split(',') if state in _status_badges)
         except OSError:
             pass
-    return next((state for state in _status_badges if state in states), '')
+    return tuple(states)
 
 
 def _status_refresh(timer_id):
@@ -44,16 +44,16 @@ def _status_refresh(timer_id):
         if tab is None:
             _status_seen.pop(tab_id, None)
             continue
-        state = _status_for_tab(tab)
-        if state != _status_seen[tab_id]:
-            _status_seen[tab_id] = state
+        states = _status_for_tab(tab)
+        if states != _status_seen[tab_id]:
+            _status_seen[tab_id] = states
             tab.mark_tab_bar_dirty()
             _status_mark_window_dirty(tab.os_window_id)
 
 
 def draw_title(data):
     global _status_timer
-    tab_id = data['tab_id']
+    tab_id = data['tab'].tab_id
     tab = _status_get_boss().tab_for_id(tab_id)
     if not tab:
         return ''
@@ -65,17 +65,22 @@ def draw_title(data):
     manager = tab.tab_manager_ref()
     active = manager is not None and manager.active_tab is tab
     badge = ''
-    state = _status_seen[tab_id]
-    if state:
-        symbol, dark_color, light_color = _status_badges[state]
+    states = _status_seen[tab_id]
+    if states:
         fg = data['fmt'].fg
         background = fg.draw_data.tab_bg(fg.tab_data)
         red, green, blue = background >> 16, (background >> 8) & 255, background & 255
-        color = dark_color if 299 * red + 587 * green + 114 * blue >= 128_000 else light_color
-        badge = f'{getattr(fg, color)}{symbol}{fg.tab} ' if color else f'{symbol} '
+        light_background = 299 * red + 587 * green + 114 * blue >= 128_000
+        symbols = []
+        for state in states:
+            symbol, dark_color, light_color = _status_badges[state]
+            color = dark_color if light_background else light_color
+            symbols.append(f'{getattr(fg, color)}{symbol}{fg.tab}')
+        badge = ' '.join(symbols) + ' '
 
     if _status_previous_title and _status_original_custom[active]:
-        if badge and data['max_title_length'] > 2:
-            data = {**data, 'max_title_length': data['max_title_length'] - 2}
+        if badge and data['max_title_length'] > 0:
+            badge_width = 2 * len(states)  # One cell for the symbol, one for the following space.
+            data = {**data, 'max_title_length': max(1, data['max_title_length'] - badge_width)}
         return badge + str(_status_previous_title(data))
     return badge
